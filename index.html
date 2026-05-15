@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>🔱 Spartan Trainer</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #0f172a; }
+    input[type="date"]::-webkit-calendar-picker-indicator { filter: invert(1); }
+    button { font-family: inherit; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useMemo, useEffect } = React;
+
+// ── localStorage helpers ────────────────────────────────────────────────────
+const load = (key, fallback) => {
+  try { const v = localStorage.getItem(key); return v !== null ? JSON.parse(v) : fallback; }
+  catch { return fallback; }
+};
+const save = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} };
+
+// ── Constants ───────────────────────────────────────────────────────────────
+const DAYS = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
+const T = {
+  RUN:       {icon:"🏃",label:"Run",       c:"#10b981"},
+  STRENGTH:  {icon:"💪",label:"Strength",  c:"#60a5fa"},
+  OBSTACLE:  {icon:"🧗",label:"Obstacle",  c:"#f97316"},
+  INTERVAL:  {icon:"⚡",label:"Intervals", c:"#eab308"},
+  MOBILITY:  {icon:"🧘",label:"Mobility",  c:"#a78bfa"},
+  SIMULATION:{icon:"🏆",label:"Race Sim",  c:"#ef4444"},
+  VB:        {icon:"🏐",label:"Volleyball",c:"#22d3ee"},
+  REST:      {icon:"😴",label:"Rest",      c:"#475569"},
+};
+const LVL = [
+  {name:"Recruit", min:0,    c:"#94a3b8"},
+  {name:"Warrior", min:600,  c:"#60a5fa"},
+  {name:"Spartan", min:1800, c:"#f97316"},
+  {name:"Elite",   min:3600, c:"#ef4444"},
+];
+const BADGES = [
+  {id:"first", icon:"🗡️", name:"First Blood",   desc:"Complete your first workout"},
+  {id:"week1", icon:"🛡️", name:"AROO!",          desc:"Finish Week 1"},
+  {id:"month1",icon:"🥉", name:"Bronze Spartan",desc:"Month 1 complete"},
+  {id:"month2",icon:"🥈", name:"Silver Spartan",desc:"Month 2 complete"},
+  {id:"month3",icon:"🥇", name:"Gold Spartan",  desc:"Race ready!"},
+  {id:"obs5",  icon:"🔥", name:"Obstacle Fiend",desc:"5 obstacle sessions"},
+  {id:"runs10",icon:"🏃", name:"Road Warrior",  desc:"10 running sessions"},
+  {id:"str7",  icon:"💎", name:"Unstoppable",   desc:"7 workouts in a row"},
+];
+
+// ── Distance tables ──────────────────────────────────────────────────────────
+const rh = n => Math.round(n * 2) / 2;
+const EASY_KM = {beginner:[2.5,3.5,4],recreational:[3.5,4.5,5],athlete:[4.5,5.5,6],elite:[5.5,6.5,7]};
+const LONG_KM = {
+  sprint:{beginner:[4,6,7],   recreational:[5,7,8],   athlete:[6,8,9],   elite:[7,9,10]},
+  super: {beginner:[5,8,10],  recreational:[6,9,11],  athlete:[7,10,12], elite:[8,11,13]},
+  beast: {beginner:[7,11,15], recreational:[9,13,17], athlete:[10,14,19],elite:[12,16,21]},
+};
+
+// ── Workout builders ─────────────────────────────────────────────────────────
+const W = (type, name, ex, note="") => ({type, name, ex, note});
+const mkRest = (msg="Rest Day", note="") =>
+  W("REST", msg, ["Full rest","Light walking OK","Hydrate & sleep well"], note);
+const mkVB = hrs => W("VB","Volleyball Training 🏐",[
+  `~${hrs}h session`,
+  "Explosive jumps → plyometric strength ✓",
+  "Lateral agility → functional movement ✓",
+  "⚠️ Grip strength NOT covered — add dead hangs when possible",
+  hrs >= 2 ? "HIGH load: keep extra workouts at low intensity" : "Moderate load",
+],"");
+const mkEasyRun = (ph, wip, cfg) => {
+  const km = rh((EASY_KM[cfg.fitness]||EASY_KM.athlete)[ph] + wip * 0.4);
+  return W("RUN",`Easy Run — ${km} km`,[
+    `${km} km easy pace (zone 2)`,"Can hold a full conversation",
+    "Trail or grass preferred","Run/walk is fine",
+  ], cfg.fitness==="athlete" ? "Volleyball = stop-start sport. Sustained zone 2 is your primary running gap." : "");
+};
+const mkLongRun = (ph, wip, cfg) => {
+  const base = ((LONG_KM[cfg.race]||LONG_KM.super)[cfg.fitness]||LONG_KM.super.athlete)[ph];
+  const km = rh(base + wip * 0.5);
+  const ex = [`${km} km steady pace`,"Trail with hills preferred","Walk/run on steep climbs OK"];
+  if (km >= 10) ex.push("🏔️ Race distance — you've got this!");
+  else if (km >= 7) ex.push("Practice fueling: eat/drink every 30 min");
+  return W("RUN",`Long Run — ${km} km`, ex, km >= 10 ? "At race distance. Trust the training." : "");
+};
+const mkStrength = (ph, wip, cfg) => {
+  const lvl = Math.min(({beginner:0,recreational:0,athlete:1,elite:2}[cfg.fitness]||1) + ph, 3);
+  const sets = [
+    {name:"Upper Body Foundation",  ex:["3×10 Push-ups","3×5 Pull-ups (band OK)","3×12 Goblet squats","3×30s Plank"],note:""},
+    {name:"Explosive Upper Body",   ex:["4×8 Explosive push-ups","4×6 Pull-ups full ROM","3×12 DB rows each arm","3×10 Dips","3×15 Hollow body hold"],note:"Focus on pulling — rope climbs & Hercules hoist."},
+    {name:"Weighted Pulling Day",   ex:["5×5 Weighted pull-ups","4×8 Heavy bent-over rows","3×10 KB clean & press","3×12 Core anti-rotation","3×60s Farmer carry"],note:""},
+    {name:"Peak Power & Carry",     ex:["5×5 Explosive pull-ups","4×60s Heavy farmer carry","3×10 Clapping push-ups","3×60s Dead hang — max time"],note:""},
+  ];
+  return W("STRENGTH", sets[lvl].name, sets[lvl].ex, sets[lvl].note||"");
+};
+const mkObstacle = (ph, wip) => {
+  const sets = [
+    {name:"Grip & Crawl Circuit",  ex:[`${3+wip}×8 Burpees (60s rest)`,"3×25m Bear crawl",`3×${35+wip*5}s Dead hang`,"3×10 Box jumps 60cm","2×50m Bucket carry (~20kg)"],        note:"Box jumps = volleyball territory. Dead hang builds grip for rope climbs."},
+    {name:"Carry & Rope Focus",    ex:["Rope climb 5 attempts (or towel pull)","3×70m Bucket brigade (heavy!)","5×10 Burpees","3×45s Dead hang","2×30m Sandbag overhead carry"],  note:"Bucket Brigade = hardest mandatory obstacle. Practice every week."},
+    {name:"Full Obstacle Circuit", ex:["Rope climb 6 attempts","3×80m Bucket brigade max weight","30 Burpees in one set (penalty practice)","3×20m Low crawl (barbed wire sim)","2×50m Atlas stone sim (heavy bag off floor)"],note:"You WILL fail obstacles on race day. Practice the 30-burpee penalty so it doesn't break you."},
+  ];
+  return W("OBSTACLE", sets[ph].name, sets[ph].ex, sets[ph].note);
+};
+const mkInterval = (ph, wip, cfg) => {
+  const row = [
+    ["5×400m @ 85–90%, 90s rest","Pyramid: 400→800→1200→800→400m, 2min rest","6×30s hill sprints, walk back recovery","5×400m + 2×800m, 2min rest between"],
+    ["6×400m @ 90%, 90s rest","Tempo: 1km warm-up + 3.5km hard + 1km cool-down","8×30s sprint / 90s walk","Fartlek: 5km with 1–3min random surges"],
+    ["10×200m at 90–95%, 90s rest",`${cfg.race==="beast"?"10":"5"}K at exact target race pace`,"6×400m at race effort","4×300m race-pace feel (stay sharp)"],
+  ][Math.min(ph,2)][wip%4];
+  return W("INTERVAL",`Intervals — Phase ${ph+1}`,["10min warm-up", row, "10min cool-down"],"");
+};
+const mkMobility = ph => {
+  const sets = [
+    {name:"Active Recovery",    ex:["T-spine rotations 2×10","Hip flexor stretch 3×60s","Shoulder mobility drills","Foam roll quads & calves"],          note:"Volleyball loads hips & shoulders hard — don't skip this."},
+    {name:"Stretch & Recovery", ex:["Yoga or stretch 25min","Wrist & forearm stretch (grip recovery)","Ankle mobility drills","Thoracic spine drills"],  note:""},
+    {name:"Deep Mobility Day",  ex:["Full body yoga 30min","Focus: hips, lats, shoulders","10min breathing / meditation","Sleep 8+ hours — top priority"],note:"Taper phase: mobility keeps you sharp without fatigue."},
+  ];
+  return W("MOBILITY", sets[Math.min(ph,2)].name, sets[Math.min(ph,2)].ex, sets[Math.min(ph,2)].note);
+};
+const mkSim = (ph, cfg) => {
+  if (ph < 1) return W("SIMULATION","Mini Race Simulation 🏆",[
+    "Run 1.5 km","15 Burpees","Run 1 km",
+    "25m Crawl + 50m Bucket carry","Run 1 km",
+    "10 Pull-ups + 10 Box jumps","Run 1.5 km — sprint finish","Time the whole thing!",
+  ],"First race sim. Expect to be humbled — that's the point.");
+  const dist = cfg.race==="sprint"?"5K":cfg.race==="super"?"10K":"21K";
+  return W("SIMULATION",`Full Race Simulation — ${dist} 🔱`,[
+    `Run full ${dist} on trail:`,
+    "Every 2km: 10 burpees + obstacle sim",
+    "At halfway: 5 pull-ups + 10 box jumps",
+    "At 75%: 50m heavy carry",
+    "Last 500m: sprint finish",
+    "Wear race gear. Fuel mid-race. Time it.",
+  ],"Dress rehearsal — race day is 2 weeks away.");
+};
+const mkAssessment = () => W("STRENGTH","Assessment Day 📊",[
+  "Max pull-ups — record it!","Max push-ups in 2 min — record it!",
+  "5K time trial — record it!","Compare vs. previous assessment",
+],"End-of-month benchmark.");
+const mkRaceDay = () => W("SIMULATION","🏆 RACE DAY — AROO! 🔱",[
+  "12 WEEKS LED TO THIS — trust your training",
+  "Rope: feet lock with S-hook or J-hook technique",
+  "Spear: overhand release, step forward on throw",
+  "Bucket Brigade: brace core, stay upright",
+  "30 Burpee penalty: take it and keep moving",
+  "CROSS THAT FINISH LINE! 🏅",
+],"");
+
+// ── Plan generation ───────────────────────────────────────────────────────────
+function vbForWeek(wi, cfg) {
+  const normal = cfg.vbNormal || 0;
+  if (!cfg.raceDate || !cfg.vbJune || cfg.vbJune === "same") return normal;
+  const rd = new Date(cfg.raceDate);
+  const ws = new Date(rd);
+  ws.setDate(ws.getDate() - (11 - wi) * 7);
+  return ws.getMonth() === 5 ? parseInt(cfg.vbJune) : normal;
+}
+function buildSlots(vb, ph, wip, isAssess, isTaper, isRace) {
+  if (isRace)  return ["MOBILITY_L","RUN_E","REST","REST","REST","RACE_DAY","REST_WIN"];
+  if (isTaper) return ["STRENGTH_L","RUN_E","OBSTACLE_L","MOBILITY","INTERVAL_L","RUN_E","REST"];
+  if (vb === 0) return isAssess
+    ? ["ASSESS","RUN_E","OBSTACLE","MOBILITY","INTERVAL","RUN_L","REST"]
+    : ["STRENGTH","RUN_E","OBSTACLE","MOBILITY","INTERVAL","RUN_L","REST"];
+  if (vb <= 2) return isAssess
+    ? ["ASSESS","VB","RUN_E","VB","OBSTACLE","RUN_L","REST"]
+    : ["RUN_E","VB","OBSTACLE","VB","INTERVAL","RUN_L","REST"];
+  if (vb === 3) {
+    if (isAssess) return ["ASSESS","VB","RUN_E","VB","OBSTACLE","RUN_L","VB"];
+    if (ph >= 1 && wip === 1) return ["RUN_E","VB","SIM","VB","REST","RUN_L","VB"];
+    return ["RUN_E","VB","OBSTACLE","VB","REST","RUN_L","VB"];
+  }
+  return ["RUN_E","VB","VB","OBSTACLE","VB","RUN_L","VB"];
+}
+function generatePlan(cfg) {
+  return Array.from({length:12}, (_,wi) => {
+    const ph = wi < 4 ? 0 : wi < 8 ? 1 : 2;
+    const wip = wi % 4;
+    const isAssess = wip === 3 && ph < 2;
+    const isTaper  = wi === 10;
+    const isRace   = wi === 11;
+    const vb = vbForWeek(wi, cfg);
+    const slots = buildSlots(vb, ph, wip, isAssess, isTaper, isRace);
+    const hrs = cfg.vbHours || 2;
+    return slots.map(s => {
+      switch(s) {
+        case "RUN_E":       return mkEasyRun(ph, wip, cfg);
+        case "RUN_L":       return mkLongRun(ph, wip, cfg);
+        case "STRENGTH":    return mkStrength(ph, wip, cfg);
+        case "STRENGTH_L":  return W("STRENGTH","Light Strength (Taper)",["3×8 Pull-ups — NOT to failure","3×10 Easy push-ups","2×10 Goblet squats light"],"Protect your body now.");
+        case "OBSTACLE":    return mkObstacle(ph, wip);
+        case "OBSTACLE_L":  return W("OBSTACLE","Obstacle Refresher (Light)",["5 rope climbs — relaxed technique","3×10 Burpees easy","Spear throw: 5 attempts","1×60m carry moderate"],"Last technical practice.");
+        case "INTERVAL":    return mkInterval(ph, wip, cfg);
+        case "INTERVAL_L":  return W("INTERVAL","Mini Intervals (Taper)",["4×300m at race-pace feel","Full recovery between each"],"Stay sharp, not tired.");
+        case "MOBILITY":    return mkMobility(ph);
+        case "MOBILITY_L":  return W("MOBILITY","Light Stretch Only",["20min gentle stretch","No intensity this week","Stay loose and confident"],"");
+        case "SIM":         return mkSim(ph, cfg);
+        case "VB":          return mkVB(hrs);
+        case "ASSESS":      return mkAssessment();
+        case "RACE_DAY":    return mkRaceDay();
+        case "REST_WIN":    return mkRest("Recovery Day 🎉","You are a Spartan. Celebrate.");
+        default:            return mkRest();
+      }
+    });
+  });
+}
+
+// ── Setup Wizard ──────────────────────────────────────────────────────────────
+const DEFAULTS = {race:"super",raceDate:"",fitness:"athlete",running:"10k",vbNormal:3,vbJune:"3",vbHours:2,extraDays:4};
+function Setup({onDone}) {
+  const [step, setStep] = useState(0);
+  const [cfg, setCfg]   = useState(DEFAULTS);
+  const set = (k,v) => setCfg(p => ({...p,[k]:v}));
+  const Opt = ({k,v,label,sub}) => (
+    <button onClick={() => set(k,v)} style={{
+      padding:"10px 14px",borderRadius:"9px",textAlign:"left",width:"100%",marginBottom:"6px",cursor:"pointer",
+      border:`2px solid ${cfg[k]===v?"#f97316":"#334155"}`,
+      background:cfg[k]===v?"#431407":"#1e293b",
+      color:cfg[k]===v?"#fb923c":"#94a3b8",
+    }}>
+      <div style={{fontWeight:"600",fontSize:"0.87rem"}}>{label}</div>
+      {sub && <div style={{fontSize:"0.7rem",opacity:0.7,marginTop:"2px"}}>{sub}</div>}
+    </button>
+  );
+  const SH = ({label}) => <div style={{fontSize:"0.8rem",fontWeight:"600",color:"#e2e8f0",margin:"12px 0 6px"}}>{label}</div>;
+  const steps = [
+    <div key="s0">
+      <div style={{fontSize:"1.05rem",fontWeight:"700",color:"#f97316",marginBottom:"3px"}}>Target Race</div>
+      <div style={{fontSize:"0.75rem",color:"#94a3b8",marginBottom:"14px"}}>What distance are you training for?</div>
+      <Opt k="race" v="sprint" label="Spartan Sprint 🟢" sub="5K · 20 obstacles · ~45–90 min" />
+      <Opt k="race" v="super"  label="Spartan Super 🟡"  sub="10K · 25 obstacles · ~90–150 min" />
+      <Opt k="race" v="beast"  label="Spartan Beast 🔴"  sub="21K · 30 obstacles · ~3–6 hours" />
+      <SH label="Race Date (enables countdown & June VB auto-detection)" />
+      <input type="date" value={cfg.raceDate} onChange={e => set("raceDate",e.target.value)} style={{
+        width:"100%",background:"#0f172a",border:"1px solid #334155",borderRadius:"7px",
+        color:"#e2e8f0",padding:"8px 12px",fontSize:"0.85rem",
+      }} />
+    </div>,
+    <div key="s1">
+      <div style={{fontSize:"1.05rem",fontWeight:"700",color:"#f97316",marginBottom:"3px"}}>Fitness Background</div>
+      <div style={{fontSize:"0.75rem",color:"#94a3b8",marginBottom:"14px"}}>Be honest — the plan adapts to your level</div>
+      <Opt k="fitness" v="beginner"     label="Beginner"             sub="New to structured training" />
+      <Opt k="fitness" v="recreational" label="Recreational"          sub="Regular exercise 2–3× / week" />
+      <Opt k="fitness" v="athlete"      label="Trained Athlete 🏐"    sub="Sport background, strong base — volleyball players" />
+      <Opt k="fitness" v="elite"        label="Elite / Competitive"   sub="High-level training, race experience" />
+      <SH label="Running ability" />
+      <Opt k="running" v="none" label="Struggle with 3km"         sub="Running is a clear weak point" />
+      <Opt k="running" v="5k"   label="Comfortable 5km run"       sub="Can run 5K without stopping" />
+      <Opt k="running" v="10k"  label="Can run 10km"              sub="Solid base, not a fast runner" />
+      <Opt k="running" v="half" label="Half-marathon+ level"      sub="Strong runner, 10K under 50 min" />
+    </div>,
+    <div key="s2">
+      <div style={{fontSize:"1.05rem",fontWeight:"700",color:"#f97316",marginBottom:"3px"}}>Weekly Schedule</div>
+      <div style={{fontSize:"0.75rem",color:"#94a3b8",marginBottom:"14px"}}>Plan adapts to your volleyball load</div>
+      <SH label="Volleyball sessions / week (normal)" />
+      {[{v:0,l:"No volleyball",s:""},{v:2,l:"1–2× / week",s:"Light load"},{v:3,l:"3× / week",s:"High load — plan adapts significantly"},{v:4,l:"4× / week",s:"Very high — minimal extra sessions"}].map(o =>
+        <Opt key={o.v} k="vbNormal" v={o.v} label={o.l} sub={o.s} />
+      )}
+      <SH label="Volleyball in June / high season" />
+      {[{v:"same",l:"Same as above",s:""},{v:"3",l:"3–4× / week (high season)",s:"Auto-detected from race date"},{v:"0",l:"Break from VB in some weeks",s:"Standard plan applies"}].map(o =>
+        <Opt key={o.v} k="vbJune" v={o.v} label={o.l} sub={o.s} />
+      )}
+      <SH label="Volleyball session duration" />
+      {[{v:1,l:"~1 hour",s:""},{v:1.5,l:"~1.5 hours",s:""},{v:2,l:"2 hours +",s:"High training load — extra sessions kept minimal"}].map(o =>
+        <Opt key={o.v} k="vbHours" v={o.v} label={o.l} sub={o.s} />
+      )}
+      <SH label="Extra training days available / week" />
+      <div style={{display:"flex",gap:"7px"}}>
+        {[2,3,4,5].map(n =>
+          <button key={n} onClick={() => set("extraDays",n)} style={{
+            flex:1,padding:"10px",borderRadius:"9px",cursor:"pointer",
+            border:`2px solid ${cfg.extraDays===n?"#f97316":"#334155"}`,
+            background:cfg.extraDays===n?"#431407":"#1e293b",
+            color:cfg.extraDays===n?"#fb923c":"#94a3b8",
+            fontWeight:"700",fontSize:"0.95rem",
+          }}>{n}</button>
+        )}
+      </div>
+    </div>,
+  ];
+  return (
+    <div style={{background:"#0f172a",minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",padding:"20px"}}>
+      <div style={{maxWidth:"460px",width:"100%"}}>
+        <div style={{textAlign:"center",marginBottom:"24px"}}>
+          <div style={{fontSize:"2.4rem"}}>🔱</div>
+          <div style={{fontSize:"1.5rem",fontWeight:"800",color:"#f97316"}}>Spartan Trainer</div>
+          <div style={{fontSize:"0.72rem",color:"#64748b",marginTop:"3px"}}>Setup — Step {step+1} of 3</div>
+          <div style={{display:"flex",gap:"6px",justifyContent:"center",marginTop:"10px"}}>
+            {[0,1,2].map(i => <div key={i} style={{height:"4px",width:"40px",borderRadius:"999px",background:i<=step?"#f97316":"#334155"}} />)}
+          </div>
+        </div>
+        <div style={{background:"#1e293b",borderRadius:"14px",padding:"20px"}}>
+          {steps[step]}
+          <div style={{display:"flex",gap:"9px",marginTop:"18px"}}>
+            {step > 0 && (
+              <button onClick={() => setStep(s=>s-1)} style={{flex:1,padding:"11px",borderRadius:"9px",border:"1px solid #334155",background:"#0f172a",color:"#94a3b8",cursor:"pointer",fontWeight:"600"}}>← Back</button>
+            )}
+            <button onClick={() => step < 2 ? setStep(s=>s+1) : onDone(cfg)}
+              style={{flex:2,padding:"11px",borderRadius:"9px",border:"none",background:"linear-gradient(135deg,#ea580c,#dc2626)",color:"white",cursor:"pointer",fontWeight:"700",fontSize:"0.95rem"}}>
+              {step < 2 ? "Next →" : "Build My Plan 🔱"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Main Tracker ──────────────────────────────────────────────────────────────
+function App() {
+  const [cfg, setCfg]           = useState(() => load("sp_cfg", null));
+  const [completed, setCompleted] = useState(() => new Set(load("sp_done", [])));
+  const [activeWeek, setWeek]   = useState(() => load("sp_week", 0));
+  const [activeMonth, setMonth] = useState(() => load("sp_month", 0));
+  const [expanded, setExpanded] = useState(null);
+
+  useEffect(() => save("sp_cfg",   cfg),            [cfg]);
+  useEffect(() => save("sp_done",  [...completed]), [completed]);
+  useEffect(() => save("sp_week",  activeWeek),     [activeWeek]);
+  useEffect(() => save("sp_month", activeMonth),    [activeMonth]);
+
+  const plan = useMemo(() => cfg ? generatePlan(cfg) : null, [cfg]);
+
+  const xp = useMemo(() => {
+    if (!plan) return 0;
+    let pts = 0;
+    completed.forEach(k => {
+      const [wi,di] = k.split("-").map(Number);
+      const t = plan[wi]?.[di]?.type;
+      pts += t==="REST"?10 : t==="VB"?30 : 60;
+    });
+    for (let wi=0;wi<12;wi++)
+      if (plan[wi]?.every((_,di) => completed.has(`${wi}-${di}`))) pts += 150;
+    return pts;
+  }, [completed, plan]);
+
+  const level  = useMemo(() => [...LVL].reverse().find(l=>xp>=l.min)||LVL[0], [xp]);
+  const nextLv = useMemo(() => { const i=LVL.findIndex(l=>l.name===level.name); return LVL[i+1]||null; }, [level]);
+
+  const earned = useMemo(() => {
+    if (!plan) return new Set();
+    const e = new Set();
+    if (completed.size >= 1) e.add("first");
+    if (plan[0]?.every((_,di) => completed.has(`0-${di}`))) e.add("week1");
+    const allNonRest = (s,end) => {
+      for (let wi=s;wi<end;wi++)
+        for (let di=0;di<(plan[wi]?.length||0);di++)
+          if (!["REST","VB"].includes(plan[wi][di].type) && !completed.has(`${wi}-${di}`)) return false;
+      return true;
+    };
+    if (allNonRest(0,4)) e.add("month1");
+    if (allNonRest(0,8)) e.add("month2");
+    if (allNonRest(0,12)) e.add("month3");
+    let obs=0, runs=0, streak=0;
+    for (let wi=0;wi<12;wi++) for (let di=0;di<7;di++) {
+      if (completed.has(`${wi}-${di}`)) {
+        streak++;
+        const t = plan[wi]?.[di]?.type;
+        if (t==="OBSTACLE"||t==="SIMULATION") obs++;
+        if (t==="RUN"||t==="INTERVAL") runs++;
+      } else streak=0;
+      if (streak>=7) e.add("str7");
+    }
+    if (obs>=5) e.add("obs5");
+    if (runs>=10) e.add("runs10");
+    return e;
+  }, [completed, plan]);
+
+  const toggle = (wi,di) => {
+    const k=`${wi}-${di}`;
+    setCompleted(p => { const n=new Set(p); n.has(k)?n.delete(k):n.add(k); return n; });
+  };
+
+  const daysToRace = useMemo(() => {
+    if (!cfg?.raceDate) return null;
+    return Math.ceil((new Date(cfg.raceDate)-new Date())/86400000);
+  },[cfg]);
+
+  const handleReconfigure = () => {
+    if (window.confirm("Reset config? Your progress will be kept.")) {
+      localStorage.removeItem("sp_cfg");
+      setCfg(null);
+    }
+  };
+
+  if (!cfg) return <Setup onDone={c => { setCfg(c); setWeek(0); setMonth(0); }} />;
+  if (!plan) return null;
+
+  const MW = [[0,1,2,3],[4,5,6,7],[8,9,10,11]];
+  const ML = ["🏗️ Foundation","⚡ Build","🏆 Peak"];
+  const PHASE_NOTE = [
+    "Building aerobic base. Running endurance is the key gap for volleyball athletes.",
+    "Heavy loads, grip work, race simulations. This is where Spartans are made.",
+    "Race simulations → taper → race day. Trust the 12 weeks.",
+  ];
+  const currVB  = vbForWeek(activeWeek, cfg);
+  const isHighVB = currVB >= 3 && cfg.vbHours >= 1.5;
+  const totalW  = plan.flat().filter(d=>!["REST","VB"].includes(d.type)).length;
+  const doneW   = [...completed].filter(k=>{const [wi,di]=k.split("-").map(Number); const t=plan[wi]?.[di]?.type; return t&&!["REST","VB"].includes(t);}).length;
+  const pct     = Math.round((doneW/totalW)*100);
+  const raceLabel = cfg.race==="sprint"?"Sprint (5K)":cfg.race==="super"?"Super (10K)":"Beast (21K)";
+  const fitLabel  = {beginner:"Beginner",recreational:"Recreational",athlete:"Athlete",elite:"Elite"}[cfg.fitness]||"Athlete";
+
+  return (
+    <div style={{fontFamily:"system-ui,sans-serif",background:"#0f172a",minHeight:"100vh",color:"#e2e8f0"}}>
+      {/* Header */}
+      <div style={{background:"linear-gradient(135deg,#1e1b4b,#0f172a)",borderBottom:"1px solid #312e81",padding:"13px 15px"}}>
+        <div style={{maxWidth:"780px",margin:"0 auto"}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:"9px"}}>
+            <div>
+              <div style={{fontSize:"1.25rem",fontWeight:"800",color:"#f97316"}}>🔱 Spartan {raceLabel} Trainer</div>
+              <div style={{fontSize:"0.67rem",color:"#94a3b8",marginTop:"2px"}}>
+                {fitLabel} · VB {cfg.vbNormal}×/wk {cfg.vbJune!=="same"?`(June: ${cfg.vbJune}×)`:""}
+                <button onClick={handleReconfigure} style={{marginLeft:"9px",background:"none",border:"1px solid #334155",borderRadius:"4px",color:"#64748b",cursor:"pointer",fontSize:"0.63rem",padding:"1px 6px"}}>
+                  ⚙ reconfigure
+                </button>
+              </div>
+            </div>
+            <div style={{textAlign:"right"}}>
+              <div style={{fontSize:"1rem",fontWeight:"700",color:level.c}}>{level.name}</div>
+              <div style={{fontSize:"0.67rem",color:"#64748b"}}>{xp} XP</div>
+            </div>
+          </div>
+          {nextLv && (
+            <div style={{marginBottom:"7px"}}>
+              <div style={{display:"flex",justifyContent:"space-between",fontSize:"0.6rem",color:"#64748b",marginBottom:"3px"}}>
+                <span style={{color:level.c}}>{level.name}</span>
+                <span>{nextLv.min-xp} XP → {nextLv.name}</span>
+              </div>
+              <div style={{height:"5px",background:"#1e293b",borderRadius:"999px"}}>
+                <div style={{height:"100%",borderRadius:"999px",transition:"width 0.5s",
+                  width:`${Math.min(100,((xp-level.min)/(nextLv.min-level.min))*100)}%`,
+                  background:`linear-gradient(90deg,${level.c},${nextLv.c})`}} />
+              </div>
+            </div>
+          )}
+          <div style={{display:"flex",gap:"10px",alignItems:"center"}}>
+            <div style={{flex:1}}>
+              <div style={{fontSize:"0.61rem",color:"#64748b",marginBottom:"2px"}}>{doneW}/{totalW} workouts · {pct}%</div>
+              <div style={{height:"4px",background:"#1e293b",borderRadius:"999px"}}>
+                <div style={{height:"100%",background:"#f97316",borderRadius:"999px",width:`${pct}%`,transition:"width 0.5s"}} />
+              </div>
+            </div>
+            {daysToRace !== null && (
+              <div style={{background:"#7f1d1d",border:"1px solid #ef4444",borderRadius:"8px",padding:"3px 9px",textAlign:"center",flexShrink:0}}>
+                <div style={{fontSize:"1.1rem",fontWeight:"800",color:"#fca5a5"}}>{daysToRace>0?daysToRace:"🏁"}</div>
+                <div style={{fontSize:"0.56rem",color:"#fca5a5"}}>days to race</div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div style={{maxWidth:"780px",margin:"0 auto",padding:"13px 15px"}}>
+        {/* Badges */}
+        <div style={{background:"#1e293b",borderRadius:"11px",padding:"11px 13px",marginBottom:"11px"}}>
+          <div style={{fontSize:"0.63rem",color:"#94a3b8",fontWeight:"600",textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:"8px"}}>Achievements</div>
+          <div style={{display:"flex",gap:"6px",flexWrap:"wrap"}}>
+            {BADGES.map(b => {
+              const got = earned.has(b.id);
+              return (
+                <div key={b.id} title={`${b.name}: ${b.desc}`}
+                  style={{display:"flex",flexDirection:"column",alignItems:"center",gap:"2px",padding:"7px 5px",borderRadius:"8px",minWidth:"55px",cursor:"default",
+                    border:`1px solid ${got?"#f97316":"#334155"}`,background:got?"#431407":"#0f172a",opacity:got?1:0.35}}>
+                  <span style={{fontSize:"1.25rem"}}>{b.icon}</span>
+                  <span style={{fontSize:"0.52rem",color:got?"#fb923c":"#64748b",textAlign:"center",lineHeight:1.2}}>{b.name}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Month tabs */}
+        <div style={{display:"flex",gap:"7px",marginBottom:"8px"}}>
+          {ML.map((m,i) => {
+            const mw=MW[i];
+            const md=mw.reduce((s,wi)=>s+plan[wi].filter((d,di)=>!["REST","VB"].includes(d.type)&&completed.has(`${wi}-${di}`)).length,0);
+            const mt=mw.reduce((s,wi)=>s+plan[wi].filter(d=>!["REST","VB"].includes(d.type)).length,0);
+            const act=activeMonth===i;
+            return (
+              <button key={i} onClick={()=>{setMonth(i);setWeek(mw[0]);}}
+                style={{flex:1,padding:"8px 5px",borderRadius:"10px",textAlign:"center",cursor:"pointer",
+                  border:`1px solid ${act?"#f97316":"#334155"}`,background:act?"#431407":"#1e293b",
+                  color:act?"#fb923c":"#94a3b8",fontWeight:act?"700":"400",fontSize:"0.73rem"}}>
+                <div>{m}</div>
+                <div style={{fontSize:"0.59rem",marginTop:"1px",opacity:0.8}}>{md}/{mt}</div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Week tabs */}
+        <div style={{display:"flex",gap:"5px",marginBottom:"11px"}}>
+          {MW[activeMonth].map(wi => {
+            const wd=plan[wi].filter((d,di)=>!["REST","VB"].includes(d.type)&&completed.has(`${wi}-${di}`)).length;
+            const wt=plan[wi].filter(d=>!["REST","VB"].includes(d.type)).length;
+            const act=activeWeek===wi, done=wd===wt;
+            const wvb=vbForWeek(wi,cfg), highW=wvb>=3;
+            return (
+              <button key={wi} onClick={()=>setWeek(wi)}
+                style={{flex:1,padding:"7px 3px",borderRadius:"7px",textAlign:"center",cursor:"pointer",fontSize:"0.71rem",
+                  border:`1px solid ${act?"#f97316":done?"#16a34a":highW?"#0e7490":"#334155"}`,
+                  background:act?"#431407":done?"#14532d":highW?"#0c4a6e":"#1e293b",
+                  color:act?"#fb923c":done?"#4ade80":highW?"#67e8f9":"#94a3b8",
+                  fontWeight:act?"700":"400"}}>
+                <div>W{wi+1}</div>
+                <div style={{fontSize:"0.57rem",marginTop:"1px"}}>{done?"✓":highW?"🏐":`${wd}/${wt}`}</div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* High VB banner */}
+        {isHighVB && (
+          <div style={{background:"#0c4a6e",border:"1px solid #0e7490",borderRadius:"9px",padding:"8px 12px",marginBottom:"9px",fontSize:"0.75rem",color:"#67e8f9"}}>
+            🏐 <strong>High Volleyball Load</strong> — {currVB}× ~{cfg.vbHours}h sessions this week.
+            Plan adapted: extra Spartan workouts reduced to prevent overtraining.
+          </div>
+        )}
+
+        {/* Workout cards */}
+        {plan[activeWeek].map((day,di) => {
+          const k=`${activeWeek}-${di}`;
+          const done=completed.has(k);
+          const meta=T[day.type]||T.REST;
+          const open=expanded===k;
+          const isVB=day.type==="VB";
+          return (
+            <div key={di} style={{borderRadius:"10px",marginBottom:"7px",overflow:"hidden",
+              border:`1px solid ${done?"#16a34a":isVB?"#0e7490":"#334155"}`,
+              background:done?"#052e16":isVB?"#0c1a2e":"#1e293b"}}>
+              <div style={{display:"flex",alignItems:"center",gap:"9px",padding:"10px 12px",cursor:"pointer"}} onClick={()=>setExpanded(open?null:k)}>
+                <span style={{fontSize:"1.2rem",flexShrink:0}}>{meta.icon}</span>
+                <div style={{flex:1,minWidth:0}}>
+                  <div style={{display:"flex",alignItems:"center",gap:"5px",marginBottom:"2px"}}>
+                    <span style={{fontSize:"0.63rem",color:"#64748b",fontWeight:"600"}}>{DAYS[di]}</span>
+                    <span style={{fontSize:"0.58rem",color:meta.c,background:"#0f172a",padding:"1px 5px",borderRadius:"3px",border:`1px solid ${meta.c}33`}}>{meta.label}</span>
+                  </div>
+                  <div style={{fontSize:"0.85rem",fontWeight:"600",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",
+                    color:done?"#4ade80":isVB?"#67e8f9":"#e2e8f0"}}>{day.name}</div>
+                </div>
+                <div style={{display:"flex",alignItems:"center",gap:"6px",flexShrink:0}}>
+                  <span style={{fontSize:"0.58rem",color:"#475569"}}>{open?"▲":"▼"}</span>
+                  <button onClick={e=>{e.stopPropagation();toggle(activeWeek,di);}}
+                    style={{padding:"5px 10px",borderRadius:"6px",cursor:"pointer",fontSize:"0.74rem",fontWeight:"600",
+                      border:`1px solid ${done?"transparent":isVB?"#0e7490":"#475569"}`,
+                      background:done?"#16a34a":"#334155",
+                      color:done?"white":isVB?"#67e8f9":"#94a3b8"}}>
+                    {done?"✓ Done":isVB?"Log":"Mark Done"}
+                  </button>
+                </div>
+              </div>
+              {open && (
+                <div style={{padding:"0 12px 11px",borderTop:"1px solid #334155"}}>
+                  {day.note && (
+                    <div style={{background:"#0c1a2e",border:"1px solid #1d4ed8",borderRadius:"7px",padding:"6px 10px",marginTop:"7px",marginBottom:"7px",fontSize:"0.73rem",color:"#93c5fd"}}>
+                      💡 {day.note}
+                    </div>
+                  )}
+                  <ul style={{margin:"7px 0 0",padding:"0 0 0 15px",lineHeight:1.8}}>
+                    {day.ex.map((e,i) => (
+                      <li key={i} style={{fontSize:"0.79rem",color:i===0&&day.type==="SIMULATION"?"#fb923c":"#94a3b8"}}>{e}</li>
+                    ))}
+                  </ul>
+                  {!["REST","VB"].includes(day.type) && (
+                    <div style={{marginTop:"6px",fontSize:"0.63rem",color:"#475569"}}>+60 XP on completion</div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+
+        {/* Phase note */}
+        <div style={{background:"#1e293b",borderRadius:"9px",padding:"10px 13px",marginTop:"3px"}}>
+          <div style={{fontSize:"0.72rem",color:"#94a3b8",lineHeight:1.6}}>
+            <strong style={{color:"#f97316"}}>{["📋 Phase 1","⚡ Phase 2","🏆 Phase 3"][activeMonth]}</strong> — {PHASE_NOTE[activeMonth]}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
